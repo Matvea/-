@@ -17,4 +17,4 @@ app.include_router(router)
 def root():
     return {
         "message": "Currency Exchange API works!"
-        }
+    }
