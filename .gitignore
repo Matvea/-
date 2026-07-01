@@ -1,20 +1,25 @@
-# Python
-__pycache__/
-*.py[cod]
-
-# Virtual environment
+# Виртуальное окружение
 venv/
+env/
+ENV/# Файлы Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
 
-# Pytest
-.pytest_cache/
+# Базы данных
+*.db
+*.sqlite
+*.sqlite3
 
-# Test database
-test.db
+# Переменные окружения
+.env
+.env.local
 
-# IDE
+# VS Code
 .vscode/
-.idea/
+*.code-workspace
 
-# OS
+# Файлы отчётов и временные
+*.log
 .DS_Store
-Thumbs.db

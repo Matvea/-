@@ -1,19 +1,21 @@
 #!/bin/bash
-
-echo "================================="
-echo " Currency Exchange API"
-echo "================================="
-
-if [ ! -d "../venv" ]; then
-    echo "Virtual environment not found!"
-    exit 1
-fi
-
-echo "Activating virtual environment..."
-source ../venv/bin/activate
-
-echo "Installing dependencies..."
-pip install -r ../requirements.txt
-
-echo "Starting server..."
-python -m uvicorn app.main:app --reload
+# Скрипт запуска приложения в production-режиме
+# Использование: ./scripts/start.sh
+echo "🚀 Запуск Currency Exchange API..."
+# Переходим в корень проекта
+cd "$(dirname "$0")/.."
+# Активируем виртуальное окружение
+source venv/bin/activate
+# Устанавливаем переменные окружения для production
+export DEBUG=False
+export HOST=0.0.0.0
+# Доступно с любого IP
+export PORT=8000
+# Запускаем через uvicorn с несколькими воркерами
+# --workers 4 — 4 параллельных процесса (используем все ядра CPU)
+# --log-level info — информативные логи
+uvicorn app.main:app --host $HOST --port $PORT --workers 4 --log-level
+info
+# Сохраняем PID для возможной остановки
+echo $! > app.pid
+echo "✅ Сервер запущен, PID: $(cat app.pid)"

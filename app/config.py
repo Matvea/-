@@ -1,21 +1,28 @@
+"""
+Конфигурация приложения.
+Все настройки вынесены в отдельный файл для удобства.
+"""
+
 import os
 from pathlib import Path
 
-# Корень проекта
+# Корень проекта (папка, где лежит этот файл)
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
 class Config:
-    """Настройки приложения"""
+    """Класс с настройками приложения"""
 
-    DATABASE_URL = os.getenv(
-        "DATABASE_URL",
-        f"sqlite:///{BASE_DIR}/currencies.db"
-    )
-
+    # База данных
+    DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR}/currencies.db")
+    # Сервер
     HOST = os.getenv("HOST", "127.0.0.1")
     PORT = int(os.getenv("PORT", "8000"))
     DEBUG = os.getenv("DEBUG", "True").lower() == "true"
 
-    API_PREFIX = "/api/v1"
+    # API
+    API_PREFIX = "/api/v1"  # Будет префикс для всех маршрутов
 
+
+# Создаём экземпляр для импорта в других модулях
 config = Config()

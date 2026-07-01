@@ -1,387 +1,274 @@
+"""
+Модульные тесты для калькулятора конвертации валют.
+Проверяем все 3 сценария расчёта курса.
+"""
+
 from decimal import Decimal
 
-from app.calculator import convert_currency
-from app.models import Currency, ExchangeRate
+import pytest
 
-from .conftest import TestingSessionLocal
+from app import calculator
+from app.schemas import ExchangeRateCreate
 
-
-def test_convert_usd_to_rub():
-    db = TestingSessionLocal()
-
-    usd = Currency(
-        code="USD",
-        full_name="US Dollar",
-        sign="$"
-    )
-
-    rub = Currency(
-        code="RUB",
-        full_name="Russian Ruble",
-        sign="₽"
-    )
-
-    db.add(usd)
-    db.add(rub)
-
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    rate = ExchangeRate(
-        base_currency_id=usd.id,
-        target_currency_id=rub.id,
-        rate=Decimal("90.5")
-    )
-
-    db.add(rate)
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "USD",
-        "RUB",
-        Decimal("100")
-    )
-
-    assert result["converted_amount"] == Decimal("9050.0")
-
-    db.close()
-
-def test_unknown_currency():
-        
-    db = TestingSessionLocal()
-
-    result = convert_currency(
-        db,
-        "AAA",
-        "BBB",
-        Decimal("100")
-    )
-
-    assert result is None
-
-    db.close()
+# CurrencyCreate,
 
 
-def test_zero_amount():
-    db = TestingSessionLocal()
+class TestCalculatorDirectRate:
+    """Тесты прямого курса (когда в БД есть FROM→TO)"""
 
-    usd = Currency(
-        code="USD",
-        full_name="US Dollar",
-        sign="$"
-    )
+    def test_direct_rate_conversion(self, db_session, sample_currencies):
+        """
+        Сценарий 1: Прямой курс.
+        Есть курс USD→EUR = 0.92.
+        Конвертируем 100 USD → должно получиться 92 EUR.
+        """
+        # Создаём курс USD→EUR
+        from app import crud
 
-    rub = Currency(
-        code="RUB",
-        full_name="Russian Ruble",
-        sign="₽"
-    )
-
-    db.add_all([usd, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    rate = ExchangeRate(
-        base_currency_id=usd.id,
-        target_currency_id=rub.id,
-        rate=Decimal("90.5")
-    )
-
-    db.add(rate)
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "USD",
-        "RUB",
-        Decimal("0")
-    )
-
-    assert result["converted_amount"] == Decimal("0.0")
-
-    db.close()
-
-
-def test_negative_amount():
-    db = TestingSessionLocal()
-
-    usd = Currency(
-        code="USD",
-        full_name="US Dollar",
-        sign="$"
-    )
-
-    rub = Currency(
-        code="RUB",
-        full_name="Russian Ruble",
-        sign="₽"
-    )
-
-    db.add_all([usd, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    rate = ExchangeRate(
-        base_currency_id=usd.id,
-        target_currency_id=rub.id,
-        rate=Decimal("90.5")
-    )
-
-    db.add(rate)
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "USD",
-        "RUB",
-        Decimal("-10")
-    )
-
-    assert result["converted_amount"] == Decimal("-905.0")
-
-    db.close()
-
-def test_reverse_rate_rub_to_usd():
-    db = TestingSessionLocal()
-
-    usd = Currency(
-        code="USD",
-        full_name="US Dollar",
-        sign="$"
-    )
-
-    rub = Currency(
-        code="RUB",
-        full_name="Russian Ruble",
-        sign="₽"
-    )
-
-    db.add_all([usd, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    db.add(
-        ExchangeRate(
-            base_currency_id=usd.id,
-            target_currency_id=rub.id,
-            rate=Decimal("100")
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.92"),
+            ),
         )
-    )
 
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "RUB",
-        "USD",
-        Decimal("1000")
-    )
-
-    assert result["rate"] == Decimal("0.01")
-    assert result["converted_amount"] == Decimal("10.00")
-
-    db.close()
-
-
-def test_cross_rate_eur_to_rub():
-    db = TestingSessionLocal()
-
-    usd = Currency(code="USD", full_name="US Dollar", sign="$")
-    eur = Currency(code="EUR", full_name="Euro", sign="€")
-    rub = Currency(code="RUB", full_name="Russian Ruble", sign="₽")
-
-    db.add_all([usd, eur, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(eur)
-    db.refresh(rub)
-
-    db.add_all([
-        ExchangeRate(
-            base_currency_id=eur.id,
-            target_currency_id=usd.id,
-            rate=Decimal("1.2")
-        ),
-        ExchangeRate(
-            base_currency_id=usd.id,
-            target_currency_id=rub.id,
-            rate=Decimal("100")
+        # Выполняем конвертацию
+        result, method = calculator.convert_currency(
+            db_session, from_code="USD", to_code="EUR", amount=Decimal("100")
         )
-    ])
+        # Проверки
+        assert result == Decimal("92.00")
+        assert method == "direct"
 
-    db.commit()
+    def test_direct_rate_with_high_precision(self, db_session, sample_currencies):
+        """
+        Курс с высокой точностью (6 знаков).
+        100 USD * 0.921234 = 92.1234 → округляется до 92.12
+        """
+        from app import crud
 
-    result = convert_currency(
-        db,
-        "EUR",
-        "RUB",
-        Decimal("10")
-    )
-
-    assert result["rate"] == Decimal("120.0")
-    assert result["converted_amount"] == Decimal("1200.0")
-
-    db.close()
-
-
-def test_same_currency_without_rate():
-    db = TestingSessionLocal()
-
-    usd = Currency(
-        code="USD",
-        full_name="US Dollar",
-        sign="$"
-    )
-
-    db.add(usd)
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "USD",
-        "USD",
-        Decimal("100")
-    )
-
-    assert result is None
-
-    db.close()
-
-
-def test_unknown_exchange_rate():
-    db = TestingSessionLocal()
-
-    usd = Currency(
-        code="USD",
-        full_name="US Dollar",
-        sign="$"
-    )
-
-    eur = Currency(
-        code="EUR",
-        full_name="Euro",
-        sign="€"
-    )
-
-    db.add_all([usd, eur])
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "USD",
-        "EUR",
-        Decimal("100")
-    )
-
-    assert result is None
-
-    db.close()
-
-def test_fractional_amount():
-    db = TestingSessionLocal()
-
-    usd = Currency(code="USD", full_name="US Dollar", sign="$")
-    rub = Currency(code="RUB", full_name="Russian Ruble", sign="₽")
-
-    db.add_all([usd, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    db.add(
-        ExchangeRate(
-            base_currency_id=usd.id,
-            target_currency_id=rub.id,
-            rate=Decimal("90")
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.921234"),
+            ),
         )
-    )
-
-    db.commit()
-
-    result = convert_currency(
-        db,
-        "USD",
-        "RUB",
-        Decimal("1.5")
-    )
-
-    assert result["converted_amount"] == Decimal("135.0")
-
-    db.close()
-
-def test_large_amount():
-    db = TestingSessionLocal()
-
-    usd = Currency(code="USD", full_name="US Dollar", sign="$")
-    rub = Currency(code="RUB", full_name="Russian Ruble", sign="₽")
-
-    db.add_all([usd, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    db.add(
-        ExchangeRate(
-            base_currency_id=usd.id,
-            target_currency_id=rub.id,
-            rate=Decimal("90")
+        result, method = calculator.convert_currency(
+            db_session, "USD", "EUR", Decimal("100")
         )
-    )
 
-    db.commit()
+        assert result == Decimal("92.12")  # Округлилось до 2 знаков
+        assert method == "direct"
 
-    result = convert_currency(
-        db,
-        "USD",
-        "RUB",
-        Decimal("1000000")
-    )
 
-    assert result["converted_amount"] == Decimal("90000000")
+class TestCalculatorReverseRate:
+    """Тесты обратного курса (когда есть TO→FROM, но нет FROM→TO)"""
 
-    db.close()
+    def test_reverse_rate_conversion(self, db_session, sample_currencies):
+        """
+        Сценарий 2: Обратный курс.
+        Есть курс EUR→USD = 1.086956 (это 1/0.92).
+        Конвертируем 100 EUR → должно получиться 108.70 USD.
+        """
+        from app import crud
 
-def test_currency_code_case():
-    db = TestingSessionLocal()
-
-    usd = Currency(code="USD", full_name="US Dollar", sign="$")
-    rub = Currency(code="RUB", full_name="Russian Ruble", sign="₽")
-
-    db.add_all([usd, rub])
-    db.commit()
-
-    db.refresh(usd)
-    db.refresh(rub)
-
-    db.add(
-        ExchangeRate(
-            base_currency_id=usd.id,
-            target_currency_id=rub.id,
-            rate=Decimal("90")
+        # Создаём ТОЛЬКО обратный курс EUR→USD
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="EUR",
+                target_currency_code="USD",
+                rate=Decimal("1.086956"),
+            ),
         )
-    )
 
-    db.commit()
+        # Конвертируем EUR → USD (прямого курса нет!)
+        result, method = calculator.convert_currency(
+            db_session, "EUR", "USD", Decimal("100")
+        )
+        # 100 EUR * (1 / 1.086956) ≈ 92.00? Нет, неправильно!
+        # При обратном курсе: EUR→USD = 1.086956, значит USD→EUR = 1/1.086956 = 0.92
+        # Но нам нужно EUR→USD, а у нас есть EUR→USD напрямую!
+        # Перепроверим логику: если есть EUR→USD, то это прямой курс, а не обратный.
+        # Давайте создадим ситуацию, где прямого курса действительно нет,
+        # но есть обратный.
+        db_session.query(crud.ExchangeRate).delete()
+        # Очищаем курсы
+        # Создаём ТОЛЬКО курс USD→EUR (прямой для USD→EUR, но обратный для EUR→USD)
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.92"),
+            ),
+        )
+        # Конвертируем EUR → USD (прямого курса EUR→USD нет, но есть USD→EUR)
+        result, method = calculator.convert_currency(
+            db_session, "EUR", "USD", Decimal("100")
+        )
+        # Обратный курс: 1 / 0.92 = 1.086956
+        # 100 EUR * 1.086956 = 108.6956 → округляем до 108.70
+        assert result == Decimal("108.70")
+        assert method == "reverse"
 
-    result = convert_currency(
-        db,
-        "usd",
-        "rub",
-        Decimal("10")
-    )
 
-    assert result["converted_amount"] == Decimal("900")
+class TestCalculatorCrossRate:
+    """Тесты кросс-курса через USD"""
 
-    db.close()
+    def test_cross_rate_via_usd(self, db_session, sample_currencies):
+        """
+        Сценарий 3: Кросс-курс через USD.
+        Есть USD→EUR = 0.92 и USD→RUB = 92.50.
+        Нет прямого курса EUR→RUB.
+        Конвертируем 100 EUR → RUB.
+        Расчёт:
+        1. 1 EUR в USD = 1 / 0.92 = 1.086956
+        2. 1.086956 USD в RUB = 1.086956 * 92.50 = 100.54
+        3. 100 EUR = 100 * 100.54 / 1??? Пересчитаем:
+        Более корректно:
+        EUR→USD = 1 / 0.92 = 1.086956
+        USD→RUB = 92.50
+        EUR→RUB = 92.50 / 0.92 = 100.543478
+        100 EUR → 10054.35 RUB
+        """
+        from app import crud
+
+        # Очищаем курсы
+        db_session.query(crud.ExchangeRate).delete()
+        # Создаём только курсы через USD
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.92"),
+            ),
+        )
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="RUB",
+                rate=Decimal("92.50"),
+            ),
+        )
+        # Конвертируем EUR → RUB (нет прямого курса)
+        result, method = calculator.convert_currency(
+            db_session, "EUR", "RUB", Decimal("100")
+        )
+        # Ожидаемый результат: 100 * (92.50 / 0.92) = 10054.3478 → 10054.35
+        expected = Decimal("10054.35")
+
+        assert result == expected
+        assert method == "cross_usd"
+
+    def test_cross_rate_missing_usd_link(self, db_session, sample_currencies):
+        """
+        Если нет связи с USD ни для одной из валют — должна быть ошибка.
+        """
+        from app import crud
+
+        # Создаём только курс USD→EUR (нет USD→RUB)
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.92"),
+            ),
+        )
+        # Конвертируем EUR → RUB — невозможно
+        with pytest.raises(ValueError) as exc_info:
+            calculator.convert_currency(db_session, "EUR", "RUB", Decimal("100"))
+
+        assert "не найден" in str(exc_info.value)
+
+
+class TestCalculatorEdgeCases:
+    """Пограничные случаи и обработка ошибок"""
+
+    def test_negative_amount(self, db_session, sample_currencies):
+        """
+        Отрицательная сумма должна вызывать ошибку.
+        """
+        with pytest.raises(ValueError) as exc_info:
+            calculator.convert_currency(db_session, "USD", "EUR", Decimal("-100"))
+        assert "положительной" in str(exc_info.value)
+
+    def test_zero_amount(self, db_session, sample_currencies):
+        """
+        Нулевая сумма должна вызывать ошибку.
+        """
+        with pytest.raises(ValueError) as exc_info:
+            calculator.convert_currency(db_session, "USD", "EUR", Decimal("0"))
+
+        assert "положительной" in str(exc_info.value)
+
+    def test_same_currency(self, db_session, sample_currencies):
+        """
+        Если исходная и целевая валюта одинаковы — возвращаем ту же сумму.
+        """
+        result, method = calculator.convert_currency(
+            db_session, "USD", "USD", Decimal("100")
+        )
+        assert result == Decimal("100.00")
+        assert method == "same_currency"
+
+    def test_currency_not_found(self, db_session):
+        """
+        Если валюта не существует в БД — ошибка.
+        """
+        with pytest.raises(ValueError) as exc_info:
+            calculator.convert_currency(db_session, "XXX", "USD", Decimal("100"))
+        assert "не найдена" in str(exc_info.value)
+
+    def test_no_rate_available(self, db_session, sample_currencies):
+        """
+        Если нет ни прямого, ни обратного, ни через USD — ошибка.
+        """
+        # Не создаём никаких курсов
+        with pytest.raises(ValueError) as exc_info:
+            calculator.convert_currency(db_session, "USD", "EUR", Decimal("100"))
+        assert "не найден" in str(exc_info.value)
+
+    def test_decimal_rounding(self, db_session, sample_currencies):
+        """
+        Проверяем правильность округления (банковское округление до 2
+        знаков).
+        """
+        from app import crud
+
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.9255"),
+            ),
+        )
+        # 100 * 0.9255 = 92.55 (ровно, проверяем что нет ошибок округления)
+        result, _ = calculator.convert_currency(
+            db_session, "USD", "EUR", Decimal("100")
+        )
+        assert result == Decimal("92.55")
+
+        # 100 * 0.92555 = 92.555 -> округляется до 92.56
+        db_session.query(crud.ExchangeRate).delete()
+        crud.create_exchange_rate(
+            db_session,
+            ExchangeRateCreate(
+                base_currency_code="USD",
+                target_currency_code="EUR",
+                rate=Decimal("0.92555"),
+            ),
+        )
+        result, _ = calculator.convert_currency(
+            db_session, "USD", "EUR", Decimal("100")
+        )
+        assert result == Decimal("92.56")
+        # 0.005 округляется вверх

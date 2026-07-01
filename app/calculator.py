@@ -1,95 +1,148 @@
-from decimal import Decimal
+"""
+Модуль для конвертации валют (изолированная бизнес-логика).
+Содержит 3 сценария расчёта курса:
+1. Прямой курс
+2. Обратный курс
+3. Кросс-курс через USDМодуль не зависит от API и может тестироваться отдельно.
+"""
+
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Optional, Tuple
 
 from sqlalchemy.orm import Session
 
-from app.models import Currency, ExchangeRate
+from app.crud import get_currency_by_code, get_exchange_rate_by_pair
+
+# from app.models import Currency
 
 
-def get_exchange_rate(
-    db: Session,
-    from_code: str,
-    to_code: str
-):
-    base_currency = (
-        db.query(Currency)
-        .filter(Currency.code == from_code.upper())
-        .first()
-    )
+def _get_usd_rate(db: Session, currency_code: str) -> Optional[Decimal]:
+    """
+    Вспомогательная функция: получить курс валюты к USD.
 
-    target_currency = (
-        db.query(Currency)
-        .filter(Currency.code == to_code.upper())
-        .first()
-    )
+    Args:
+        db: Сессия БД
+        currency_code: Код валюты (USD, EUR, RUB...)
+    Returns:
+        Optional[Decimal]: Курс к USD или None, если нет ни прямого, ни обратного курса
+    Пример:
+        Курс USD→EUR = 0.92 → для EUR _get_usd_rate = 0.92
+    """
+    if currency_code == "USD":
+        return Decimal("1")  # USD к USD = 1
 
-    if not base_currency or not target_currency:
-        return None
+    # Прямой курс: USD → валюта
+    rate_direct = get_exchange_rate_by_pair(db, "USD", currency_code)
+    if rate_direct:
+        return rate_direct.rate
 
-    direct_rate = (
-        db.query(ExchangeRate)
-        .filter(
-            ExchangeRate.base_currency_id == base_currency.id,
-            ExchangeRate.target_currency_id == target_currency.id
-        )
-        .first()
-    )
-
-    if direct_rate:
-        return Decimal(direct_rate.rate)
-
-    reverse_rate = (
-        db.query(ExchangeRate)
-        .filter(
-            ExchangeRate.base_currency_id == target_currency.id,
-            ExchangeRate.target_currency_id == base_currency.id
-        )
-        .first()
-    )
-
-    if reverse_rate:
-        return Decimal("1") / Decimal(reverse_rate.rate)
-
-    if from_code.upper() != "USD" and to_code.upper() != "USD":
-
-        rate_to_usd = get_exchange_rate(
-            db,
-            from_code,
-            "USD"
-        )
-
-        rate_from_usd = get_exchange_rate(
-            db,
-            "USD",
-            to_code
-        )
-
-        if rate_to_usd and rate_from_usd:
-            return rate_to_usd * rate_from_usd
+    # Обратный курс: валюта → USD
+    rate_reverse = get_exchange_rate_by_pair(db, currency_code, "USD")
+    if rate_reverse:
+        return Decimal("1") / rate_reverse.rate
 
     return None
 
 
 def convert_currency(
-    db: Session,
-    from_code: str,
-    to_code: str,
-    amount: Decimal
-):
-    rate = get_exchange_rate(
-        db,
-        from_code,
-        to_code
-    )
+    db: Session, from_code: str, to_code: str, amount: Decimal
+) -> Tuple[Optional[Decimal], str]:
+    """
+    Конвертировать сумму из одной валюты в другую.
 
-    if not rate:
+    Args:
+        db: Сессия БД
+        from_code: Код исходной валюты (например, "USD")
+        to_code: Код целевой валюты (например, "EUR")
+        amount: Сумма для конвертации (положительное число)
+
+    Returns:
+        Tuple[Optional[Decimal], str]: (сконвертированная сумма, описание метода расчёта)
+
+    Raises:
+        ValueError: Если amount <= 0
+        ValueError: Если одна из валют не найдена
+        ValueError: Если курс не найден (ни по одному сценарию)
+
+    Методы расчёта:
+        - "direct": прямой курс из БД
+        - "reverse": обратный курс (1 / курс)
+        - "cross_usd": кросс-курс через USD
+    """
+
+    # 1. Валидация суммы
+    if amount <= 0:
+        raise ValueError("Сумма должна быть положительной")
+
+    # 2. Проверка, что валюты существуют
+    from_currency = get_currency_by_code(db, from_code)
+    to_currency = get_currency_by_code(db, to_code)
+
+    if not from_currency:
+        raise ValueError(f"Валюта {from_code} не найдена")
+    if not to_currency:
+        raise ValueError(f"Валюта {to_code} не найдена")
+    # 3. Если исходная и целевая валюты одинаковы
+    if from_code == to_code:
+        return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "same_currency"
+    # 4. Поиск курса по трём сценариям
+    rate = None
+    method = ""
+
+    # Сценарий 1: Прямой курс (FROM → TO)
+    direct_rate = get_exchange_rate_by_pair(db, from_code, to_code)
+
+    if direct_rate:
+        rate = direct_rate.rate
+        method = "direct"
+
+    # Сценарий 2: Обратный курс (TO → FROM)
+    elif get_exchange_rate_by_pair(db, to_code, from_code):
+        reverse_rate = get_exchange_rate_by_pair(db, to_code, from_code)
+        rate = Decimal("1") / reverse_rate.rate
+        method = "reverse"
+
+    # Сценарий 3: Кросс-курс через USD
+    else:
+        from_usd_rate = _get_usd_rate(db, from_code)
+        to_usd_rate = _get_usd_rate(db, to_code)
+
+        if from_usd_rate is not None and to_usd_rate is not None:
+            rate = to_usd_rate / from_usd_rate
+            method = "cross_usd"
+
+    # ❗ ФИНАЛЬНАЯ ПРОВЕРКА (ВАЖНО)
+    if rate is None:
+        raise ValueError(
+            f"Курс {from_code} → {to_code} не найден "
+            f"(ни прямой, ни обратный, ни через USD)"
+        )
+    # 6. Расчёт и округление
+    converted = amount * rate
+    # Округляем до 2 знаков после запятой (стандарт для валют)
+    converted = converted.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    return converted, method
+
+
+def get_cross_rate_via_usd(
+    db: Session, from_code: str, to_code: str
+) -> Optional[Decimal]:
+    """
+    Получить кросс-курс через USD (без суммы, просто курс).
+    Полезно для демонстрации.
+
+    Args:
+        db: Сессия БД
+        from_code: Код исходной валюты
+        to_code: Код целевой валюты
+
+    Returns:
+        Optional[Decimal]: Кросс-курс или None
+    """
+    try:
+        # Конвертируем 1 единицу
+        converted, _ = convert_currency(db, from_code, to_code, Decimal("1"))
+        return converted
+    except ValueError:
         return None
-
-    converted_amount = amount * rate
-
-    return {
-        "from_currency": from_code,
-        "to_currency": to_code,
-        "amount": amount,
-        "converted_amount": converted_amount,
-        "rate": rate
-    }
